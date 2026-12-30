@@ -25,10 +25,38 @@ from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
-LIBRETRANSLATE_URL = "http://localhost:5000"
+# Use localhost during development.
+# Render will receive the hosted LibreTranslate URL
+# through its environment variables.
+
+LIBRETRANSLATE_URL = os.getenv(
+    "LIBRETRANSLATE_URL",
+    "http://localhost:5000"
+).rstrip("/")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = "gemini-3.8-flash"
+
+GEMINI_MODEL = os.getenv(
+    "GEMINI_MODEL",
+    "gemini-3.8-flash"
+)
+
+# Frontend origins allowed to communicate with this API.
+# Additional origins can be supplied through Render.
+
+DEFAULT_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://afya-bridge-iota.vercel.app"
+]
+
+EXTRA_ORIGINS = os.getenv("FRONTEND_ORIGINS", "")
+
+ALLOWED_ORIGINS = DEFAULT_ORIGINS + [
+    origin.strip()
+    for origin in EXTRA_ORIGINS.split(",")
+    if origin.strip()
+]
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("afyabridge")
@@ -41,15 +69,12 @@ logger = logging.getLogger("afyabridge")
 app = FastAPI(
     title="AfyaBridge API",
     description="Multilingual Healthcare Communication Platform",
-    version="3.2.0"
+    version="3.3.0"
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -79,7 +104,7 @@ def get_gemini_client():
     if not GEMINI_API_KEY:
         raise HTTPException(
             status_code=503,
-            detail="Gemini API key is missing. Check your backend .env file."
+            detail="Gemini API key is missing. Check the server environment configuration."
         )
 
     return genai.Client(api_key=GEMINI_API_KEY)
@@ -133,7 +158,7 @@ def get_provider_languages():
     request = Request(
         f"{LIBRETRANSLATE_URL}/languages",
         headers={
-            "User-Agent": "AfyaBridge/3.2"
+            "User-Agent": "AfyaBridge/3.3"
         }
     )
 
@@ -151,9 +176,11 @@ def get_provider_languages():
 
     except (HTTPError, URLError, TimeoutError, ValueError):
 
+        logger.exception("Could not retrieve LibreTranslate languages.")
+
         raise HTTPException(
             status_code=503,
-            detail="LibreTranslate is unavailable. Check Docker."
+            detail="LibreTranslate is unavailable. Please check the translation service."
         )
 
 
@@ -262,7 +289,7 @@ def translate(request: TranslationRequest):
         data=payload,
         headers={
             "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "AfyaBridge/3.2"
+            "User-Agent": "AfyaBridge/3.3"
         },
         method="POST"
     )
@@ -308,6 +335,8 @@ def translate(request: TranslationRequest):
         )
 
     except (URLError, TimeoutError, ValueError):
+
+        logger.exception("LibreTranslate translation request failed.")
 
         raise HTTPException(
             status_code=503,
@@ -433,9 +462,10 @@ async def startup_event():
     logger.info("AfyaBridge API started successfully.")
     logger.info("Translation provider: LibreTranslate")
     logger.info("AI provider: Google Gemini")
+    logger.info("LibreTranslate URL: %s", LIBRETRANSLATE_URL)
 
     if not GEMINI_API_KEY:
 
         logger.warning(
-            "Gemini API key was not found in backend .env."
+            "Gemini API key was not found in the server environment."
         )
